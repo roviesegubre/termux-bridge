@@ -133,7 +133,7 @@ get_tunnel_url() {
     fi
     return 1
   fi
-  tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null \
+  tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null \
     | grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' \
     | tail -n 1
 }
@@ -153,7 +153,7 @@ wait_for_tunnel() {
   local i url
   if is_named_tunnel; then
     for i in $(seq 1 25); do
-      if tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null | grep -q 'Registered tunnel connection'; then
+      if tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null | grep -q 'Registered tunnel connection'; then
         printf '%s\n' "${PUBLIC_URL:-named:${TUNNEL_NAME}}"
         return 0
       fi
@@ -306,7 +306,7 @@ show_status() {
     url="$(get_tunnel_url || true)"
     if is_named_tunnel; then
       local state="connecting"
-      if tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null | grep -q 'Registered tunnel connection'; then
+      if tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null | grep -q 'Registered tunnel connection'; then
         state="connected"
       fi
       echo "mcp-tunnel: RUNNING (named: ${TUNNEL_NAME}, ${state}, ${url:-PUBLIC_URL unset})"
