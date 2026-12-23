@@ -1,0 +1,11 @@
+# Local secrets & runtime state (NEVER commit)
+.token
+bridge.env
+.env
+.env.*
+runners.json
+audit.log
+logs/
+node_modules/
+*.log
+.DS_Store

@@ -1,0 +1,16 @@
+{
+  "name": "termux-bridge",
+  "version": "1.0.0",
+  "description": "Zero-dependency, general-purpose Termux MCP Bridge for Gemini Custom Connectors and AI agents over Cloudflare Tunnel.",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check server.mjs && node --check lib/guard.mjs && node --check lib/mediaStore.mjs && node --check tools/fs.mjs && node --check tools/shell.mjs && node --check tools/tmux.mjs && node --check tools/git.mjs && node --check tools/lan.mjs && node --check tools/device.mjs && node --check tools/media.mjs"
+  },
+  "license": "MIT"
+}
