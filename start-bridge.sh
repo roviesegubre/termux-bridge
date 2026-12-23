@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
 # Termux Bridge MCP Launcher for Android Termux
 # Manages Android wake-lock, local MCP Node server (tmux: mcp-server),
-# and Cloudflare Tunnel (Named Tunnel when TUNNEL_NAME is set, or Quick Tunnel).
+# and Cloudflare Tunnel (Named Tunnel, Quick Tunnel + Worker Relay, or Quick Tunnel).
 #
 # Optional config file: ~/.config/termux-bridge/bridge.env
+#   # Option 1 ($0 permanent URL via Cloudflare Worker Relay):
+#   RELAY_URL="https://termux-relay.<your-subdomain>.workers.dev"
+#   RELAY_SECRET="<your-relay-secret>"
+#
+#   # Option 2 (Cloudflare Named Tunnel on your own domain):
 #   PUBLIC_URL="https://mcp.yourdomain.com"
 #   TUNNEL_NAME="termux-bridge"
 #   TUNNEL_CONFIG="$HOME/.cloudflared/config.yml"
-#   DISABLE_SHELL="1"   # optional: disable shell/tmux_send
+#
+#   # Optional security toggles:
+#   DISABLE_SHELL="1"
+#   ALLOW_DOTENV="1"
 #
 # Usage:
-#   ./start-bridge.sh [start|stop|restart|reload-server|status|url|rotate-token] [--copy]
+#   ./start-bridge.sh [start|stop|restart|reload-server|sync-relay|status|url|rotate-token] [--copy]
 
 set -euo pipefail
 
@@ -26,6 +34,8 @@ HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8765}"
 TUNNEL_NAME="${TUNNEL_NAME:-}"
 TUNNEL_CONFIG="${TUNNEL_CONFIG:-$HOME/.cloudflared/config.yml}"
+RELAY_URL="${RELAY_URL:-}"
+RELAY_SECRET="${RELAY_SECRET:-}"
 PUBLIC_URL="${PUBLIC_URL:-}"
 ALLOWED_HOSTS="${ALLOWED_HOSTS:-}"
 DISABLE_SHELL="${DISABLE_SHELL:-}"
@@ -45,11 +55,21 @@ if [ -n "$TUNNEL_NAME" ] && ! [[ "$TUNNEL_NAME" =~ ^[a-zA-Z0-9._-]+$ ]]; then
   exit 1
 fi
 
+RELAY_URL="${RELAY_URL%/}"
+if [ -n "$RELAY_URL" ] && ! [[ "$RELAY_URL" =~ ^https://[a-zA-Z0-9._:/-]+$ ]]; then
+  echo "Error: Invalid RELAY_URL '$RELAY_URL' (must start with https://)." >&2
+  exit 1
+fi
+
 if [ -n "$TUNNEL_NAME" ] && [ -z "$PUBLIC_URL" ] && [ -f "$TUNNEL_CONFIG" ]; then
   DETECTED_HOST="$(awk '/^[[:space:]]*-[[:space:]]*hostname:[[:space:]]*/ { sub(/.*hostname:[[:space:]]*/, ""); gsub(/["'\''[:space:]]/, ""); print; exit }' "$TUNNEL_CONFIG")"
   if [ -n "$DETECTED_HOST" ]; then
     PUBLIC_URL="https://${DETECTED_HOST}"
   fi
+fi
+
+if [ -n "$RELAY_URL" ] && [ -z "$PUBLIC_URL" ]; then
+  PUBLIC_URL="$RELAY_URL"
 fi
 
 PUBLIC_URL="${PUBLIC_URL%/}"
@@ -73,6 +93,10 @@ done
 
 is_named_tunnel() {
   [ -n "$TUNNEL_NAME" ]
+}
+
+is_worker_relay() {
+  [ -n "$RELAY_URL" ] && ! is_named_tunnel
 }
 
 require_bin() {
@@ -133,7 +157,7 @@ get_tunnel_url() {
     fi
     return 1
   fi
-  tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null \
+  tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null \
     | grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' \
     | tail -n 1
 }
@@ -153,7 +177,7 @@ wait_for_tunnel() {
   local i url
   if is_named_tunnel; then
     for i in $(seq 1 25); do
-      if tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null | grep -q 'Registered tunnel connection'; then
+      if tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null | grep -q 'Registered tunnel connection'; then
         printf '%s\n' "${PUBLIC_URL:-named:${TUNNEL_NAME}}"
         return 0
       fi
@@ -173,20 +197,55 @@ wait_for_tunnel() {
   return 1
 }
 
+register_with_relay() {
+  local target_url="$1"
+  if ! is_worker_relay; then
+    return 0
+  fi
+  if [ -z "$RELAY_SECRET" ]; then
+    echo "Error: RELAY_URL is set but RELAY_SECRET is empty in $BRIDGE_ENV_FILE" >&2
+    return 1
+  fi
+  local payload
+  payload="$(printf '{"target_url":"%s"}' "$target_url")"
+  local resp
+  if ! resp="$(curl -fsS -X POST "${RELAY_URL}/_relay/register" \
+    -H "Authorization: Bearer ${RELAY_SECRET}" \
+    -H "Content-Type: application/json" \
+    -d "$payload")"; then
+    echo "Error: Failed to register tunnel with Worker Relay at ${RELAY_URL}/_relay/register" >&2
+    return 1
+  fi
+  echo "[4/4] Registered Quick Tunnel with permanent Worker Relay (${RELAY_URL})."
+  echo "      Relay response: ${resp}"
+}
+
 print_connector_info() {
-  local base_url="$1"
+  local tunnel_url="$1"
+  local effective_base="$tunnel_url"
+  if is_worker_relay; then
+    effective_base="$RELAY_URL"
+  fi
+
   local token
   token="$(tr -d '[:space:]' < "$TOKEN_FILE")"
-  local full_url="${base_url}/${token}/mcp"
+  local full_url="${effective_base}/${token}/mcp"
 
   echo ""
   echo "=== Termux Bridge MCP Ready ==="
   echo "Health check:          ${LOCAL_ORIGIN}/health"
-  echo "Tunnel base URL:       ${base_url}"
+  if is_worker_relay; then
+    echo "Permanent Relay URL:   ${RELAY_URL}"
+    echo "Active Quick Tunnel:   ${tunnel_url}"
+  else
+    echo "Tunnel base URL:       ${tunnel_url}"
+  fi
   echo "Gemini Connector URL:  ${full_url}"
-  echo "(Header auth clients): URL=${base_url}/mcp  |  Authorization: Bearer <token>"
+  echo "(Header auth clients): URL=${effective_base}/mcp  |  Authorization: Bearer <token>"
   echo ""
-  if is_named_tunnel; then
+  if is_worker_relay; then
+    echo "Tip: Permanent Worker Relay active. Gemini stays connected across reboots without changing URLs."
+  elif is_named_tunnel; then
     echo "Tip: Permanent Named Tunnel ('${TUNNEL_NAME}') active. Keep this URL private."
   else
     echo "Tip: Keep this URL private and run './start-bridge.sh stop' when done. Quick Tunnel URLs change on restart."
@@ -275,6 +334,10 @@ start_bridge() {
     exit 1
   fi
 
+  if is_worker_relay; then
+    register_with_relay "$tunnel_url"
+  fi
+
   print_connector_info "$tunnel_url"
 }
 
@@ -306,7 +369,7 @@ show_status() {
     url="$(get_tunnel_url || true)"
     if is_named_tunnel; then
       local state="connecting"
-      if tmux capture-pane -pt "$TUNNEL_SESSION" -S -200 2>/dev/null | grep -q 'Registered tunnel connection'; then
+      if tmux capture-pane -J -pt "$TUNNEL_SESSION" -S -1000 2>/dev/null | grep -q 'Registered tunnel connection'; then
         state="connected"
       fi
       echo "mcp-tunnel: RUNNING (named: ${TUNNEL_NAME}, ${state}, ${url:-PUBLIC_URL unset})"
@@ -315,6 +378,10 @@ show_status() {
     fi
   else
     echo "mcp-tunnel: STOPPED"
+  fi
+
+  if is_worker_relay; then
+    echo "relay:      ${RELAY_URL} ($(curl -fsS "${RELAY_URL}/_relay/status" 2>/dev/null || echo 'unreachable'))"
   fi
 }
 
@@ -327,6 +394,20 @@ show_url() {
     exit 1
   fi
   print_connector_info "$url"
+}
+
+sync_relay() {
+  if ! is_worker_relay; then
+    echo "Error: RELAY_URL is not configured in $BRIDGE_ENV_FILE" >&2
+    exit 1
+  fi
+  local url
+  url="$(get_tunnel_url || true)"
+  if [ -z "$url" ]; then
+    echo "Error: '$TUNNEL_SESSION' is not running or has no active URL. Run: $0 start" >&2
+    exit 1
+  fi
+  register_with_relay "$url"
 }
 
 case "$CMD" in
@@ -343,6 +424,9 @@ case "$CMD" in
     stop_bridge
     sleep 1
     start_bridge
+    ;;
+  sync-relay)
+    sync_relay
     ;;
   rotate-token)
     generate_token
@@ -361,11 +445,11 @@ case "$CMD" in
     show_url
     ;;
   -h|--help|help)
-    echo "Usage: $0 [start|stop|restart|reload-server|status|url|rotate-token] [--copy]"
+    echo "Usage: $0 [start|stop|restart|reload-server|sync-relay|status|url|rotate-token] [--copy]"
     ;;
   *)
     echo "Unknown command: $CMD" >&2
-    echo "Usage: $0 [start|stop|restart|reload-server|status|url|rotate-token] [--copy]" >&2
+    echo "Usage: $0 [start|stop|restart|reload-server|sync-relay|status|url|rotate-token] [--copy]" >&2
     exit 1
     ;;
 esac
