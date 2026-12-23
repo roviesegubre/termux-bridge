@@ -8,6 +8,7 @@ Derived from the MIT-licensed [Pocket Studio MCP Bridge](https://github.com/mehh
 
 - **Zero npm dependencies:** Pure Node.js 20+ ESM—clones and runs in seconds on Android Termux.
 - **Multi-project ready:** Pull any GitHub repo, start dev servers in detached `tmux` jobs, probe `localhost` or LAN hardware (like IP printers), open local URLs on your phone, and preview media files right from Gemini chat.
+- **$0 permanent URL support:** Deploy the included [`cloudflare-relay/`](cloudflare-relay/README.md) Worker on Cloudflare's free `workers.dev` tier so Gemini never needs a new URL after phone reboots (no custom domain required).
 - **Hardened by default:**
   - Timing-safe secret token auth (`chmod 600` `.token`) + per-IP sliding-window rate limiting.
   - Self-protection: MCP tools cannot read/edit `termux-bridge` files, `.token`, `bridge.env`, `~/.config/gh/hosts.yml`, SSH private keys, or `.env` files (unless you explicitly set `ALLOW_DOTENV=1`).
@@ -34,7 +35,7 @@ Derived from the MIT-licensed [Pocket Studio MCP Bridge](https://github.com/mehh
 ### 1. Clone and install dependencies
 
 ```bash
-pkg update && pkg install -y git
+pkg update && pkg upgrade -y && pkg install -y git
 git clone https://github.com/roviesegubre/termux-bridge.git ~/termux-bridge
 ~/termux-bridge/scripts/install-termux.sh
 ```
@@ -63,20 +64,15 @@ https://<random-subdomain>.trycloudflare.com/<YOUR_TOKEN>/mcp
 6. Save, toggle ON, and start a **new chat** (Gemini caches connector URLs per chat thread). Test with:
    > *"Run `check_env` and `lan_info` on Termux Bridge."*
 
-## Daily Commands
+## Permanent URL Options (Survive Phone Reboots)
 
-| Command | Action |
-| --- | --- |
-| `~/termux-bridge/start-bridge.sh start --copy` | Start wake-lock, MCP server, and Cloudflare Tunnel; copy connector URL. |
-| `~/termux-bridge/start-bridge.sh status` | Show server health and tunnel status (without printing your token). |
-| `~/termux-bridge/start-bridge.sh url --copy` | Re-print and copy the active Gemini Connector URL. |
-| `~/termux-bridge/start-bridge.sh reload-server` | Restart only `mcp-server` after `git pull` (keeps Quick Tunnel URL intact). |
-| `~/termux-bridge/start-bridge.sh rotate-token` | Generate a brand-new secret token and reload the server. |
-| `~/termux-bridge/start-bridge.sh stop` | Stop both tmux sessions and release wake-lock. |
+### Option A: $0 Cloudflare Worker Relay (No Domain Needed — Recommended)
 
-## Optional: Permanent URL (Cloudflare Named Tunnel)
+Deploy the bundled [`cloudflare-relay/`](cloudflare-relay/README.md) Worker to your free `workers.dev` subdomain, then put `RELAY_URL` and `RELAY_SECRET` in `~/.config/termux-bridge/bridge.env` (`chmod 600`). Every time Termux starts, `start-bridge.sh` automatically registers the new Quick Tunnel with your Worker so Gemini keeps using `https://termux-relay.<you>.workers.dev/<YOUR_TOKEN>/mcp` forever.
 
-Quick Tunnel URLs change whenever `mcp-tunnel` restarts. If you have a domain on Cloudflare, save a local config in `~/.config/termux-bridge/bridge.env` (`chmod 600`):
+### Option B: Cloudflare Named Tunnel (Own Domain)
+
+Save your domain config in `~/.config/termux-bridge/bridge.env` (`chmod 600`):
 
 ```bash
 mkdir -p ~/.config/termux-bridge
@@ -84,12 +80,21 @@ cat <<'EOF' > ~/.config/termux-bridge/bridge.env
 PUBLIC_URL="https://mcp.yourdomain.com"
 TUNNEL_NAME="termux-bridge"
 TUNNEL_CONFIG="$HOME/.cloudflared/config.yml"
-# Optional toggles:
-# DISABLE_SHELL="1"
-# ALLOW_DOTENV="1"
 EOF
 chmod 600 ~/.config/termux-bridge/bridge.env
 ```
+
+## Daily Commands
+
+| Command | Action |
+| --- | --- |
+| `~/termux-bridge/start-bridge.sh start --copy` | Start wake-lock, MCP server, and Cloudflare Tunnel (+ register with Worker Relay if configured); copy connector URL. |
+| `~/termux-bridge/start-bridge.sh status` | Show server health, tunnel status, and relay status (without printing your token). |
+| `~/termux-bridge/start-bridge.sh url --copy` | Re-print and copy the active Gemini Connector URL. |
+| `~/termux-bridge/start-bridge.sh sync-relay` | Re-register the active Quick Tunnel with your Worker Relay without restarting. |
+| `~/termux-bridge/start-bridge.sh reload-server` | Restart only `mcp-server` after `git pull` (keeps Quick Tunnel URL intact). |
+| `~/termux-bridge/start-bridge.sh rotate-token` | Generate a brand-new secret token and reload the server. |
+| `~/termux-bridge/start-bridge.sh stop` | Stop both tmux sessions and release wake-lock. |
 
 ## Running Tests Locally
 
